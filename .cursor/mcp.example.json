@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "catchtable-mcp": {
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer change-me-to-a-strong-random-token"
+      }
+    }
+  }
+}

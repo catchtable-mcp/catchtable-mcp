@@ -1,0 +1,31 @@
+# Sniper Engine & Runtime Configuration
+# Copy to configs/config.yaml and customize as needed.
+
+tls:
+  # Supported tls-client profiles (e.g. chrome_131, safari_ios_18_0, okhttp4_android_13)
+  client_profile: "safari_ios_18_0"
+  timeout_ms: 5000
+  insecure_skip_verify: false
+  keep_alive: true
+
+clock:
+  samples: 5
+  sample_interval_ms: 150
+
+sniper:
+  session_precheck_lead_sec: 1800
+  prepare_lead_sec: 30
+  prewarm_lead_ms: 2500
+  gc_freeze_lead_ms: 1500
+  spin_wait_threshold_ms: 20
+  default_lead_time_ms: 5
+  max_attempts: 12
+  early_retry_limit: 5
+  early_retry_interval_ms: 20
+  hot_window_ms: 5000
+
+notify:
+  # "discord", "telegram", or "none"
+  provider: "none"
+  timeout_ms: 5000
+

@@ -1,0 +1,13 @@
+.env
+.cursor/mcp.json
+configs/config.yaml
+configs/endpoints.yaml
+scripts/.last_capture.json
+scripts/.chrome-profile/
+__pycache__/
+*.pyc
+bin/
+*.exe
+*.test
+*.out
+coverage.out

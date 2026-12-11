@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "CatchTable MCP Cookie Helper",
+  "version": "1.0.0",
+  "description": "Copies CatchTable session cookies (including HttpOnly) locally to clipboard for catchtable-mcp.",
+  "permissions": [
+    "cookies",
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "https://*.catchtable.co.kr/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "CatchTable Cookie Helper"
+  }
+}

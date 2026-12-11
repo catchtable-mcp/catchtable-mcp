@@ -1,0 +1,106 @@
+# CatchTable API Endpoint Mapping Template
+# Capture real traffic via Proxyman / mitmproxy and copy this file to configs/endpoints.yaml.
+# NEVER commit real cookies or proprietary tokens here; use environment variables.
+
+base_url: "http://127.0.0.1:18080" # Replace with captured API host (e.g. https://...)
+
+# Header order is enforced via fhttp.HeaderOrderKey to match browser/mobile TLS fingerprints.
+header_order:
+  - "host"
+  - "accept"
+  - "content-type"
+  - "accept-language"
+  - "user-agent"
+  - "origin"
+  - "referer"
+  - "cookie"
+
+default_headers:
+  accept: "application/json, text/plain, */*"
+  content-type: "application/json"
+  accept-language: "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"
+  user-agent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"
+
+endpoints:
+  # Used by clock.Calibrate and transport.Prewarm
+  clock_probe:
+    method: "HEAD"
+    path: "/api/v1/health"
+    # Optional JSON field path for ms-precision server timestamp (if body is returned by GET).
+    # Falls back to HTTP Date header when empty or HEAD is used.
+    server_time_json_field: ""
+
+  # Used by check_session tool and worker Prepare phase
+  check_session:
+    method: "GET"
+    path: "/api/v1/session"
+    valid_json_field: "authenticated"
+    user_label_json_field: "user_label"
+
+  # Used by search_restaurant tool
+  search_restaurants:
+    method: "GET"
+    path: "/api/v1/shops"
+    query_param: "q"
+    items_json_field: "shops"
+    shop_id_field: "shop_id"
+    shop_name_field: "shop_name"
+    open_policy_field: "open_policy"
+
+  # Used by worker Execute & Fallback phase (Hot-Path)
+  hold_slot:
+    method: "POST"
+    path: "/api/v1/reservations/hold"
+    body_template: |
+      {
+        "shop_id": "{{.ShopID}}",
+        "date": "{{.Date}}",
+        "time": "{{.Time}}",
+        "party_size": {{.PartySize}}
+      }
+    # Response interpretation mapping (status codes / JSON response_code values)
+    response_code_json_field: "code"
+    hold_id_json_field: "hold_id"
+    payment_url_json_field: "payment_url"
+    expires_at_json_field: "expires_at"
+    status_codes:
+      held:
+        - "HELD"
+        - "OK"
+      not_open_yet:
+        - "NOT_OPEN_YET"
+      sold_out:
+        - "SOLD_OUT"
+      session_expired:
+        - "UNAUTHORIZED"
+        - "SESSION_EXPIRED"
+
+  # Optional per-mode endpoints (selected via schedule_reservation's `mode` argument).
+  # Add captured endpoints for `dining`, `waiting`, etc. without changing Go code.
+  hold_modes:
+    dining:
+      method: "POST"
+      path: "/api/v1/reservations/hold"
+      body_template: |
+        {
+          "shop_id": "{{.ShopID}}",
+          "date": "{{.Date}}",
+          "time": "{{.Time}}",
+          "party_size": {{.PartySize}},
+          "table_type": "{{.TableType}}"
+        }
+      response_code_json_field: "code"
+      hold_id_json_field: "hold_id"
+      payment_url_json_field: "payment_url"
+      expires_at_json_field: "expires_at"
+      status_codes:
+        held: ["HELD", "OK"]
+        not_open_yet: ["NOT_OPEN_YET"]
+        sold_out: ["SOLD_OUT"]
+        session_expired: ["UNAUTHORIZED", "SESSION_EXPIRED"]
+    # waiting:
+    #   method: "POST"
+    #   path: "<captured-waiting-endpoint>"
+    #   body_template: |
+    #     { ... }
+

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>CatchTable Cookie Helper</title>
+  <style>
+    body {
+      width: 320px;
+      margin: 0;
+      padding: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #111827;
+      color: #f9fafb;
+    }
+    h1 {
+      font-size: 14px;
+      margin: 0 0 8px 0;
+    }
+    .status {
+      font-size: 12px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: #1f2937;
+      margin-bottom: 10px;
+      line-height: 1.45;
+    }
+    .ok { color: #34d399; }
+    .warn { color: #fbbf24; }
+    button {
+      width: 100%;
+      padding: 9px 10px;
+      margin-top: 6px;
+      border: 0;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      background: #ef4444;
+      color: #ffffff;
+    }
+    button.secondary {
+      background: #374151;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .msg {
+      margin-top: 8px;
+      font-size: 11px;
+      color: #9ca3af;
+      min-height: 16px;
+    }
+  </style>
+</head>
+<body>
+  <h1>CatchTable Cookie Helper</h1>
+  <div id="status" class="status">쿠키 확인 중...</div>
+  <button id="copyEnvBtn" disabled>.env 형식으로 복사 (CATCHTABLE_COOKIE=...)</button>
+  <button id="copyRawBtn" class="secondary" disabled>쿠키 값만 복사</button>
+  <div id="msg" class="msg"></div>
+  <script src="popup.js"></script>
+</body>
+</html>
