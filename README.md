@@ -1,5 +1,7 @@
 # catchtable-mcp
 
+![catchtable-mcp](assets/banner.png)
+
 원하는 날짜와 오픈 시각을 미리 걸어두면, 정각에 맞춰 예약 요청을 보내는 Go MCP 서버입니다.
 
 평소에는 Docker 컨테이너로 떠 있으면서 Cursor나 Claude Code 같은 AI 클라이언트에서 자연어로 매장 조회, 세션 확인, 예약 스케줄링을 처리합니다. 실제 오픈 정각 구간(`T ~ T+5s`)에서는 LLM을 거치지 않고 Go 워커가 단독으로 동작합니다. 서버 시간 오차(RTT/2) 계산, `tls-client` 기반 커넥션 사전 예열, GC 일시 중지, 모노토닉 스핀-웨이트를 거쳐 요청을 발사한 뒤 결과만 PostgreSQL에 일괄 저장합니다.
