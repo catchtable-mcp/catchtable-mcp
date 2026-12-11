@@ -25,6 +25,7 @@ type JobSpec struct {
 	PreferredTimes []string
 	PartySize      int
 	TableType      string
+	AutoConfirm    bool
 	OpenAt         time.Time
 	LeadTime       time.Duration
 }
@@ -43,13 +44,16 @@ type AttemptTelemetry struct {
 
 // JobResult summarizes the final outcome persisted in reservation_jobs.result JSONB.
 type JobResult struct {
-	HeldTime      string  `json:"held_time,omitempty"`
-	HoldID        string  `json:"hold_id,omitempty"`
-	PaymentURL    string  `json:"payment_url,omitempty"`
-	ExpiresAt     string  `json:"expires_at,omitempty"`
-	ClockOffsetMS float64 `json:"clock_offset_ms"`
-	MedianRTTMS   float64 `json:"median_rtt_ms"`
-	Reason        string  `json:"reason,omitempty"`
+	HeldTime       string  `json:"held_time,omitempty"`
+	HoldID         string  `json:"hold_id,omitempty"`
+	TableSeqsJSON  string  `json:"-"`
+	Confirmed      bool    `json:"confirmed,omitempty"`
+	ReservationID  string  `json:"reservation_id,omitempty"`
+	PaymentURL     string  `json:"payment_url,omitempty"`
+	ExpiresAt      string  `json:"expires_at,omitempty"`
+	ClockOffsetMS  float64 `json:"clock_offset_ms"`
+	MedianRTTMS    float64 `json:"median_rtt_ms"`
+	Reason         string  `json:"reason,omitempty"`
 	TotalElapsedMS float64 `json:"total_elapsed_ms,omitempty"`
 }
 
@@ -291,7 +295,7 @@ func (e *Engine) runFrozenHotPath(
 	earlyRetries := 0
 	finalStatus := "FAILED"
 	finalReason := "MAX_ATTEMPTS_EXCEEDED"
-	var heldTime, holdID, paymentURL, expiresAt string
+	var heldTime, holdID, tableSeqsJSON, paymentURL, expiresAt string
 
 	for attemptNo := 1; attemptNo <= e.cfg.Sniper.MaxAttempts; attemptNo++ {
 		if ctx.Err() != nil {
@@ -340,6 +344,7 @@ func (e *Engine) runFrozenHotPath(
 			finalReason = ""
 			heldTime = prep.RequestedTime
 			holdID = res.HoldID
+			tableSeqsJSON = res.TableSeqsJSON
 			paymentURL = res.PaymentURL
 			expiresAt = res.ExpiresAt
 			goto done
@@ -391,6 +396,7 @@ done:
 		Result: JobResult{
 			HeldTime:       heldTime,
 			HoldID:         holdID,
+			TableSeqsJSON:  tableSeqsJSON,
 			PaymentURL:     paymentURL,
 			ExpiresAt:      expiresAt,
 			ClockOffsetMS:  clk.OffsetMS,
@@ -403,8 +409,36 @@ done:
 }
 
 func (e *Engine) finalize(ctx context.Context, spec JobSpec, hooks Hooks, outcome JobOutcome) JobOutcome {
-	if outcome.Status == "HELD" && hooks.OnHeld != nil {
-		hooks.OnHeld(ctx, spec, outcome)
+	if outcome.Status == "HELD" {
+		if spec.AutoConfirm {
+			extra := make(map[string]string)
+			if outcome.Result.TableSeqsJSON != "" {
+				extra["table_seqs"] = outcome.Result.TableSeqsJSON
+			} else {
+				extra["table_seqs"] = "[]"
+			}
+			if confRes, err := e.provider.ConfirmHold(ctx, provider.ConfirmRequest{
+				Mode:      spec.Mode,
+				ShopID:    spec.ShopID,
+				Date:      spec.TargetDate,
+				Time:      outcome.Result.HeldTime,
+				PartySize: spec.PartySize,
+				TableType: spec.TableType,
+				HoldID:    outcome.Result.HoldID,
+				Extra:     extra,
+			}); err != nil {
+				e.logger.Warn("post-hold confirmation failed", "job_id", spec.ID.String(), "err", err)
+			} else if !confRes.Skipped {
+				outcome.Result.Confirmed = confRes.Confirmed
+				outcome.Result.ReservationID = confRes.ReservationID
+				if !confRes.Confirmed && confRes.ErrorMessage != "" {
+					e.logger.Warn("post-hold confirmation not confirmed", "job_id", spec.ID.String(), "err", confRes.ErrorMessage)
+				}
+			}
+		}
+		if hooks.OnHeld != nil {
+			hooks.OnHeld(ctx, spec, outcome)
+		}
 	}
 	if hooks.OnFinalize != nil {
 		hooks.OnFinalize(ctx, outcome)

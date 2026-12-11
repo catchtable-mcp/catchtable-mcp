@@ -32,6 +32,7 @@ type ReservationJob struct {
 	PreferredTimes []string          `json:"preferred_times"`
 	PartySize      int               `json:"party_size"`
 	TableType      string            `json:"table_type,omitempty"`
+	AutoConfirm    bool              `json:"auto_confirm"`
 	OpenAt         time.Time         `json:"open_at"`
 	LeadTimeMS     int               `json:"lead_time_ms"`
 	Status         string            `json:"status"`
@@ -113,8 +114,8 @@ func (s *Store) CreateJob(ctx context.Context, job ReservationJob) error {
 	const q = `
 		INSERT INTO reservation_jobs (
 			id, mode, shop_id, shop_name, target_date, preferred_times,
-			party_size, table_type, open_at, lead_time_ms, status
-		) VALUES ($1, $2, $3, $4, $5::date, $6, $7, $8, $9, $10, $11)`
+			party_size, table_type, auto_confirm, open_at, lead_time_ms, status
+		) VALUES ($1, $2, $3, $4, $5::date, $6, $7, $8, $9, $10, $11, $12)`
 	_, err := s.pool.Exec(ctx, q,
 		job.ID,
 		mode,
@@ -124,6 +125,7 @@ func (s *Store) CreateJob(ctx context.Context, job ReservationJob) error {
 		job.PreferredTimes,
 		job.PartySize,
 		job.TableType,
+		job.AutoConfirm,
 		job.OpenAt,
 		job.LeadTimeMS,
 		job.Status,
@@ -215,7 +217,7 @@ func (s *Store) ListJobs(ctx context.Context, statusFilter string, limit int) ([
 	if strings.TrimSpace(statusFilter) != "" {
 		rows, err = s.pool.Query(ctx, `
 			SELECT id, mode, shop_id, shop_name, TO_CHAR(target_date, 'YYYY-MM-DD'),
-			       preferred_times, party_size, table_type, open_at, lead_time_ms, status, result, created_at, updated_at
+			       preferred_times, party_size, table_type, auto_confirm, open_at, lead_time_ms, status, result, created_at, updated_at
 			FROM reservation_jobs
 			WHERE status = $1
 			ORDER BY open_at DESC
@@ -223,7 +225,7 @@ func (s *Store) ListJobs(ctx context.Context, statusFilter string, limit int) ([
 	} else {
 		rows, err = s.pool.Query(ctx, `
 			SELECT id, mode, shop_id, shop_name, TO_CHAR(target_date, 'YYYY-MM-DD'),
-			       preferred_times, party_size, table_type, open_at, lead_time_ms, status, result, created_at, updated_at
+			       preferred_times, party_size, table_type, auto_confirm, open_at, lead_time_ms, status, result, created_at, updated_at
 			FROM reservation_jobs
 			ORDER BY open_at DESC
 			LIMIT $1`, limit)
@@ -248,7 +250,7 @@ func (s *Store) ListJobs(ctx context.Context, statusFilter string, limit int) ([
 func (s *Store) GetJobWithAttempts(ctx context.Context, jobID uuid.UUID) (ReservationJob, []worker.AttemptTelemetry, error) {
 	row := s.pool.QueryRow(ctx, `
 		SELECT id, mode, shop_id, shop_name, TO_CHAR(target_date, 'YYYY-MM-DD'),
-		       preferred_times, party_size, table_type, open_at, lead_time_ms, status, result, created_at, updated_at
+		       preferred_times, party_size, table_type, auto_confirm, open_at, lead_time_ms, status, result, created_at, updated_at
 		FROM reservation_jobs
 		WHERE id = $1`, jobID)
 
@@ -312,7 +314,7 @@ func (s *Store) RecoverJobs(ctx context.Context) ([]ReservationJob, int, error) 
 		WHERE status IN ('SCHEDULED', 'PREPARING', 'RUNNING')
 		  AND open_at > NOW()
 		RETURNING id, mode, shop_id, shop_name, TO_CHAR(target_date, 'YYYY-MM-DD'),
-		          preferred_times, party_size, table_type, open_at, lead_time_ms, status, result, created_at, updated_at`)
+		          preferred_times, party_size, table_type, auto_confirm, open_at, lead_time_ms, status, result, created_at, updated_at`)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query recoverable jobs: %w", err)
 	}
@@ -352,6 +354,7 @@ func scanJob(r rowScanner) (ReservationJob, error) {
 		&job.PreferredTimes,
 		&job.PartySize,
 		&job.TableType,
+		&job.AutoConfirm,
 		&job.OpenAt,
 		&job.LeadTimeMS,
 		&job.Status,

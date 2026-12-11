@@ -92,6 +92,7 @@ endpoints:
       response_code_json_field: "code"
       hold_id_json_field: "hold_id"
       payment_url_json_field: "payment_url"
+      payment_url_template: "https://app.catchtable.co.kr/ct/shop/{{.ShopID}}?date={{slice .Date 2 4}}{{slice .Date 5 7}}{{slice .Date 8 10}}&personCount={{.PartySize}}"
       expires_at_json_field: "expires_at"
       status_codes:
         held: ["HELD", "OK"]
@@ -103,4 +104,16 @@ endpoints:
     #   path: "<captured-waiting-endpoint>"
     #   body_template: |
     #     { ... }
+
+  # Optional post-hold confirmation endpoint executed when schedule_reservation has auto_confirm=true.
+  confirm_slot:
+    enabled: false
+    method: "POST"
+    path: "/api/v1/reservations/confirm"
+    body_template: |
+      {
+        "hold_id": "{{.HoldID}}",
+        "shop_id": "{{.ShopID}}"
+      }
+    reservation_id_json_field: "reservation_id"
 

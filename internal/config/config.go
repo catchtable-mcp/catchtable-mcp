@@ -80,6 +80,27 @@ type EndpointSet struct {
 	ResolveShop       ResolveShopEndpoint         `yaml:"resolve_shop"`
 	HoldSlot          HoldSlotEndpoint            `yaml:"hold_slot"`
 	HoldModes         map[string]HoldSlotEndpoint `yaml:"hold_modes"`
+	ConfirmSlot       ConfirmSlotEndpoint         `yaml:"confirm_slot"`
+}
+
+// ConfirmSlotEndpoint defines an optional post-hold confirmation endpoint (e.g. 0-deposit reservations).
+type ConfirmSlotEndpoint struct {
+	Enabled                bool               `yaml:"enabled"`
+	PreConfirm             PreConfirmEndpoint `yaml:"pre_confirm"`
+	Method                 string             `yaml:"method"`
+	Path                   string             `yaml:"path"`
+	BodyTemplate           string             `yaml:"body_template"`
+	ReservationIDJSONField string             `yaml:"reservation_id_json_field"`
+}
+
+// PreConfirmEndpoint defines an optional step run before confirm_slot (e.g. form/token fetch).
+type PreConfirmEndpoint struct {
+	Enabled             bool              `yaml:"enabled"`
+	Method              string            `yaml:"method"`
+	Path                string            `yaml:"path"`
+	BodyTemplate        string            `yaml:"body_template"`
+	ExtractFields       map[string]string `yaml:"extract_fields"`
+	PrecautionJSONField string            `yaml:"precaution_json_field"`
 }
 
 // ResolveShopEndpoint defines optional shop slug -> internal shopRef/name resolution.
@@ -124,6 +145,7 @@ type HoldSlotEndpoint struct {
 	ResponseCodeJSONField string            `yaml:"response_code_json_field"`
 	HoldIDJSONField       string            `yaml:"hold_id_json_field"`
 	PaymentURLJSONField   string            `yaml:"payment_url_json_field"`
+	PaymentURLTemplate    string            `yaml:"payment_url_template"`
 	ExpiresAtJSONField    string            `yaml:"expires_at_json_field"`
 	StatusCodes           HoldStatusMapping `yaml:"status_codes"`
 }

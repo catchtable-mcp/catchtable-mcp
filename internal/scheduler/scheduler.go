@@ -106,6 +106,7 @@ func (s *Scheduler) launch(job store.ReservationJob) {
 		PreferredTimes: job.PreferredTimes,
 		PartySize:      job.PartySize,
 		TableType:      job.TableType,
+		AutoConfirm:    job.AutoConfirm,
 		OpenAt:         job.OpenAt,
 		LeadTime:       time.Duration(job.LeadTimeMS) * time.Millisecond,
 	}

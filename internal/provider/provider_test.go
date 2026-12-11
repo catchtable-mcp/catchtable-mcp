@@ -1,0 +1,94 @@
+package provider_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"catchtable-sniper-mcp/internal/config"
+	"catchtable-sniper-mcp/internal/provider"
+	"catchtable-sniper-mcp/internal/transport"
+)
+
+func TestConfirmHold_TwoStepPreConfirmChain(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/form":
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req["holdingSeq"] != "233053993" {
+				t.Fatalf("expected holdingSeq=233053993, got %v", req["holdingSeq"])
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"token":    "one-time-token-xyz",
+					"rccParam": map[string]any{"sig": "abc"},
+				},
+			})
+		case "/api/create":
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req["token"] != "one-time-token-xyz" {
+				t.Fatalf("expected extracted token, got %v", req["token"])
+			}
+			rcc, _ := req["rccParam"].(map[string]any)
+			if rcc["sig"] != "abc" {
+				t.Fatalf("expected extracted rccParam object, got %v", req["rccParam"])
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"reservationSeq": 987654321},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := transport.NewClient(config.DefaultConfig().TLS)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	ep := config.EndpointsConfig{
+		BaseURL: srv.URL,
+		Endpoints: config.EndpointSet{
+			HoldSlot: config.HoldSlotEndpoint{BodyTemplate: `{}`},
+			ConfirmSlot: config.ConfirmSlotEndpoint{
+				Enabled: true,
+				PreConfirm: config.PreConfirmEndpoint{
+					Enabled:      true,
+					Method:       "POST",
+					Path:         "/api/form",
+					BodyTemplate: `{"holdingSeq":"{{.HoldID}}"}`,
+					ExtractFields: map[string]string{
+						"token":     "data.token",
+						"rcc_param": "data.rccParam",
+					},
+				},
+				Method:                 "POST",
+				Path:                   "/api/create",
+				BodyTemplate:           `{"token":"{{.Extra.token}}","rccParam":{{.Extra.rcc_param}}}`,
+				ReservationIDJSONField: "data.reservationSeq",
+			},
+		},
+	}
+
+	prov, err := provider.NewTemplateProvider(ep, client, "")
+	if err != nil {
+		t.Fatalf("NewTemplateProvider: %v", err)
+	}
+
+	res, err := prov.ConfirmHold(context.Background(), provider.ConfirmRequest{
+		ShopID: "shop-1",
+		HoldID: "233053993",
+	})
+	if err != nil {
+		t.Fatalf("ConfirmHold: %v", err)
+	}
+	if !res.Confirmed || res.ReservationID != "987654321" {
+		t.Fatalf("unexpected ConfirmResult: %+v", res)
+	}
+}

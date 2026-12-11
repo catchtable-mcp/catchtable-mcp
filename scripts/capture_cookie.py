@@ -28,6 +28,26 @@ CAPTURE_OUT_PATH = ROOT_DIR / "scripts" / ".last_capture.json"
 PROFILE_DIR = ROOT_DIR / "scripts" / ".chrome-profile"
 
 
+SENSITIVE_KEYS = {
+    "name", "username", "displayname", "phone", "phonenumber", "mobile",
+    "email", "card", "cardno", "password", "ctuseridentifier", "userseq",
+}
+
+
+def sanitize_json(obj: object) -> object:
+    if isinstance(obj, dict):
+        out: dict[str, object] = {}
+        for k, v in obj.items():
+            if k.lower() in SENSITIVE_KEYS:
+                out[k] = "<redacted>"
+            else:
+                out[k] = sanitize_json(v)
+        return out
+    if isinstance(obj, list):
+        return [sanitize_json(item) for item in obj[:10]]
+    return obj
+
+
 def mask_secret(value: str) -> str:
     value = value.strip()
     if not value:
@@ -159,11 +179,29 @@ def main() -> int:
                         body_obj = json.loads(req.post_data)
                         if isinstance(body_obj, dict):
                             entry["post_json_keys"] = list(body_obj.keys())
+                            if any(p in req.url for p in ("dining/form", "dinings/create", "dining/holdings")):
+                                entry["post_json_sanitized"] = sanitize_json(body_obj)
                     except Exception:
                         entry["has_post_data"] = True
                 captured_requests.append(entry)
 
+        def on_response(resp) -> None:
+            if not args.save_trace or resp.request.resource_type not in ("xhr", "fetch"):
+                return
+            if not any(p in resp.url for p in ("dining/form", "dinings/create")):
+                return
+            try:
+                captured_requests.append({
+                    "type": "response",
+                    "status": resp.status,
+                    "url": resp.url,
+                    "json_sanitized": sanitize_json(resp.json()),
+                })
+            except Exception:
+                pass
+
         page.on("request", on_request)
+        page.on("response", on_response)
 
         print(f"브라우저를 열었습니다: {args.url}", file=sys.stderr)
         print("1) 열린 Chrome 창에서 직접 로그인해 주세요.", file=sys.stderr)

@@ -50,9 +50,33 @@ type HoldRequest struct {
 	TableType string
 }
 
+// ConfirmRequest holds parameters for optional post-hold confirmation (e.g. 0-deposit).
+type ConfirmRequest struct {
+	Mode      string
+	ShopID    string
+	Date      string
+	Time      string
+	PartySize int
+	TableType string
+	HoldID    string
+	Extra     map[string]string
+}
+
+// ConfirmResult captures the outcome of ConfirmHold.
+type ConfirmResult struct {
+	Skipped       bool
+	Confirmed     bool
+	ReservationID string
+	HTTPStatus    int
+	ErrorMessage  string
+}
+
 // PreparedHold contains a pre-rendered payload and headers for zero-allocation hot-path execution.
 type PreparedHold struct {
 	Mode          string
+	ShopID        string
+	Date          string
+	PartySize     int
 	RequestedTime string
 	Method        string
 	URL           string
@@ -79,6 +103,7 @@ type HoldResult struct {
 	HTTPStatus     int
 	ResponseCode   string
 	HoldID         string
+	TableSeqsJSON  string
 	PaymentURL     string
 	ExpiresAt      string
 	ArrivalDeltaMS float64
@@ -93,33 +118,56 @@ type CatchTableProvider interface {
 	ClockProbeSpec() ProbeSpec
 	PrepareHoldRequest(req HoldRequest) (*PreparedHold, error)
 	ExecutePreparedHold(ctx context.Context, prepared *PreparedHold) (HoldResult, error)
+	ConfirmHold(ctx context.Context, req ConfirmRequest) (ConfirmResult, error)
 }
 
 // TemplateProvider implements CatchTableProvider using configs/endpoints.yaml templates.
 type TemplateProvider struct {
-	ep            config.EndpointsConfig
-	client        *transport.Client
-	cookie        string
-	authorization string
-	deviceID      string
-	holdTmpl      *template.Template
-	holdModeTmpls map[string]*template.Template
-	resolveTmpl   *template.Template
+	ep             config.EndpointsConfig
+	client         *transport.Client
+	cookie         string
+	authorization  string
+	deviceID       string
+	holdTmpl       *template.Template
+	holdModeTmpls  map[string]*template.Template
+	preConfirmTmpl *template.Template
+	confirmTmpl    *template.Template
+	resolveTmpl    *template.Template
 }
 
 // NewTemplateProvider creates a YAML-driven provider adapter.
 func NewTemplateProvider(ep config.EndpointsConfig, client *transport.Client, cookie string, extraAuth ...string) (*TemplateProvider, error) {
-	tmpl, err := template.New("hold_body").Parse(ep.Endpoints.HoldSlot.BodyTemplate)
+	funcMap := template.FuncMap{
+		"hhmm": func(s string) string {
+			return strings.ReplaceAll(strings.TrimSpace(s), ":", "")
+		},
+	}
+	tmpl, err := template.New("hold_body").Funcs(funcMap).Parse(ep.Endpoints.HoldSlot.BodyTemplate)
 	if err != nil {
 		return nil, fmt.Errorf("parse hold_slot.body_template: %w", err)
 	}
 	modeTmpls := make(map[string]*template.Template, len(ep.Endpoints.HoldModes))
 	for modeName, spec := range ep.Endpoints.HoldModes {
-		mt, mtErr := template.New("hold_mode_" + modeName).Parse(spec.BodyTemplate)
+		mt, mtErr := template.New("hold_mode_" + modeName).Funcs(funcMap).Parse(spec.BodyTemplate)
 		if mtErr != nil {
 			return nil, fmt.Errorf("parse hold_modes.%s.body_template: %w", modeName, mtErr)
 		}
 		modeTmpls[strings.ToLower(strings.TrimSpace(modeName))] = mt
+	}
+	var preConfirmTmpl *template.Template
+	if ep.Endpoints.ConfirmSlot.Enabled && ep.Endpoints.ConfirmSlot.PreConfirm.Enabled &&
+		strings.TrimSpace(ep.Endpoints.ConfirmSlot.PreConfirm.BodyTemplate) != "" {
+		preConfirmTmpl, err = template.New("pre_confirm_body").Funcs(funcMap).Parse(ep.Endpoints.ConfirmSlot.PreConfirm.BodyTemplate)
+		if err != nil {
+			return nil, fmt.Errorf("parse confirm_slot.pre_confirm.body_template: %w", err)
+		}
+	}
+	var confirmTmpl *template.Template
+	if ep.Endpoints.ConfirmSlot.Enabled && strings.TrimSpace(ep.Endpoints.ConfirmSlot.BodyTemplate) != "" {
+		confirmTmpl, err = template.New("confirm_body").Funcs(funcMap).Parse(ep.Endpoints.ConfirmSlot.BodyTemplate)
+		if err != nil {
+			return nil, fmt.Errorf("parse confirm_slot.body_template: %w", err)
+		}
 	}
 	var resolveTmpl *template.Template
 	if strings.TrimSpace(ep.Endpoints.ResolveShop.PathTemplate) != "" {
@@ -141,9 +189,11 @@ func NewTemplateProvider(ep config.EndpointsConfig, client *transport.Client, co
 		cookie:        cookie,
 		authorization: authHeader,
 		deviceID:      devID,
-		holdTmpl:      tmpl,
-		holdModeTmpls: modeTmpls,
-		resolveTmpl:   resolveTmpl,
+		holdTmpl:       tmpl,
+		holdModeTmpls:  modeTmpls,
+		preConfirmTmpl: preConfirmTmpl,
+		confirmTmpl:    confirmTmpl,
+		resolveTmpl:    resolveTmpl,
 	}, nil
 }
 
@@ -358,6 +408,9 @@ func (p *TemplateProvider) PrepareHoldRequest(req HoldRequest) (*PreparedHold, e
 	}
 	return &PreparedHold{
 		Mode:          req.Mode,
+		ShopID:        req.ShopID,
+		Date:          req.Date,
+		PartySize:     req.PartySize,
 		RequestedTime: req.Time,
 		Method:        method,
 		URL:           p.ep.BaseURL + spec.Path,
@@ -423,6 +476,11 @@ func (p *TemplateProvider) ExecutePreparedHold(ctx context.Context, prepared *Pr
 			res.ArrivalDeltaMS = f
 		}
 	}
+	if v, ok := raw["tableSeqList"]; ok && v != nil {
+		if encoded, err := json.Marshal(v); err == nil {
+			res.TableSeqsJSON = string(encoded)
+		}
+	}
 
 	switch {
 	case slices.Contains(spec.StatusCodes.Held, res.ResponseCode):
@@ -439,7 +497,162 @@ func (p *TemplateProvider) ExecutePreparedHold(ctx context.Context, prepared *Pr
 		res.Outcome = HoldOutcomeUnknownError
 		res.ErrorMessage = fmt.Sprintf("unmapped response code %q (http %d)", res.ResponseCode, resp.StatusCode)
 	}
+
+	if res.Outcome == HoldOutcomeHeld && res.PaymentURL == "" && strings.TrimSpace(spec.PaymentURLTemplate) != "" {
+		if urlTmpl, tErr := template.New("pay_url").Funcs(template.FuncMap{
+			"hhmm": func(s string) string { return strings.ReplaceAll(strings.TrimSpace(s), ":", "") },
+		}).Parse(spec.PaymentURLTemplate); tErr == nil {
+			var urlBuf bytes.Buffer
+			if execErr := urlTmpl.Execute(&urlBuf, map[string]any{
+				"ShopID":    prepared.ShopID,
+				"Date":      prepared.Date,
+				"Time":      prepared.RequestedTime,
+				"PartySize": prepared.PartySize,
+				"HoldID":    res.HoldID,
+			}); execErr == nil {
+				res.PaymentURL = strings.TrimSpace(urlBuf.String())
+			}
+		}
+	}
 	return res, nil
+}
+
+// ConfirmHold optionally finalizes a held reservation when confirm_slot.enabled is true.
+// Supports an optional pre_confirm step (e.g. form/token fetch) whose extracted fields feed into confirm_slot.
+func (p *TemplateProvider) ConfirmHold(ctx context.Context, req ConfirmRequest) (ConfirmResult, error) {
+	spec := p.ep.Endpoints.ConfirmSlot
+	if !spec.Enabled || strings.TrimSpace(spec.Path) == "" {
+		return ConfirmResult{Skipped: true}, nil
+	}
+	if req.Extra == nil {
+		req.Extra = make(map[string]string)
+	}
+
+	if spec.PreConfirm.Enabled && strings.TrimSpace(spec.PreConfirm.Path) != "" {
+		var preBody []byte
+		if p.preConfirmTmpl != nil {
+			var preBuf bytes.Buffer
+			if err := p.preConfirmTmpl.Execute(&preBuf, req); err != nil {
+				return ConfirmResult{ErrorMessage: err.Error()}, fmt.Errorf("render pre_confirm body_template: %w", err)
+			}
+			preBody = preBuf.Bytes()
+		}
+		preMethod := strings.ToUpper(strings.TrimSpace(spec.PreConfirm.Method))
+		if preMethod == "" {
+			preMethod = fhttp.MethodPost
+		}
+		preResp, err := p.client.Do(ctx, preMethod, p.ep.BaseURL+spec.PreConfirm.Path, p.buildHeaders(), p.ep.HeaderOrder, preBody)
+		if err != nil {
+			return ConfirmResult{ErrorMessage: config.SanitizeText(err.Error(), p.cookie, p.authorization)}, err
+		}
+		if preResp.StatusCode < 200 || preResp.StatusCode >= 300 {
+			return ConfirmResult{
+				HTTPStatus:   preResp.StatusCode,
+				ErrorMessage: fmt.Sprintf("pre_confirm returned HTTP %d", preResp.StatusCode),
+			}, nil
+		}
+		if len(spec.PreConfirm.ExtractFields) > 0 || spec.PreConfirm.PrecautionJSONField != "" {
+			var preRaw map[string]any
+			if err := json.Unmarshal(preResp.Body, &preRaw); err == nil {
+				for varName, jsonPath := range spec.PreConfirm.ExtractFields {
+					if v, ok := lookupField(preRaw, jsonPath); ok {
+						if s, isStr := v.(string); isStr {
+							req.Extra[varName] = s
+						} else if encoded, mErr := json.Marshal(v); mErr == nil {
+							req.Extra[varName] = string(encoded)
+						}
+					}
+				}
+				if spec.PreConfirm.PrecautionJSONField != "" {
+					req.Extra["precaution_answers"] = buildPrecautionAnswers(preRaw, spec.PreConfirm.PrecautionJSONField)
+				}
+			}
+		}
+	}
+
+	var body []byte
+	if p.confirmTmpl != nil {
+		var buf bytes.Buffer
+		if err := p.confirmTmpl.Execute(&buf, req); err != nil {
+			return ConfirmResult{ErrorMessage: err.Error()}, fmt.Errorf("render confirm_slot body_template: %w", err)
+		}
+		body = buf.Bytes()
+	}
+	method := strings.ToUpper(strings.TrimSpace(spec.Method))
+	if method == "" {
+		method = fhttp.MethodPost
+	}
+	resp, err := p.client.Do(ctx, method, p.ep.BaseURL+spec.Path, p.buildHeaders(), p.ep.HeaderOrder, body)
+	if err != nil {
+		return ConfirmResult{ErrorMessage: config.SanitizeText(err.Error(), p.cookie, p.authorization)}, err
+	}
+	res := ConfirmResult{HTTPStatus: resp.StatusCode}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		res.ErrorMessage = fmt.Sprintf("confirm_slot returned HTTP %d", resp.StatusCode)
+		return res, nil
+	}
+	res.Confirmed = true
+	if spec.ReservationIDJSONField != "" {
+		var raw map[string]any
+		if json.Unmarshal(resp.Body, &raw) == nil {
+			if v, ok := lookupField(raw, spec.ReservationIDJSONField); ok {
+				res.ReservationID = asString(v)
+			}
+		}
+	}
+	return res, nil
+}
+
+func buildPrecautionAnswers(raw map[string]any, dottedPath string) string {
+	val, ok := lookupField(raw, dottedPath)
+	if !ok || val == nil {
+		return "[]"
+	}
+	prec, ok := val.(map[string]any)
+	if !ok {
+		return "[]"
+	}
+	precSeq := prec["precautionSeq"]
+	groups, ok := prec["groups"].([]any)
+	if !ok {
+		return "[]"
+	}
+	var answers []map[string]any
+	for _, g := range groups {
+		grp, ok := g.(map[string]any)
+		if !ok {
+			continue
+		}
+		items, ok := grp["items"].([]any)
+		if !ok {
+			continue
+		}
+		for _, it := range items {
+			item, ok := it.(map[string]any)
+			if !ok {
+				continue
+			}
+			answers = append(answers, map[string]any{
+				"precautionSeq": precSeq,
+				"groupSeq":      grp["groupSeq"],
+				"itemSeq":       item["itemSeq"],
+				"itemTitle":     item["title"],
+				"checkedYn":     "Y",
+				"answer":        "",
+				"groupTitle":    grp["groupTitle"],
+				"question":      nil,
+				"type":          grp["type"],
+			})
+		}
+	}
+	if len(answers) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(answers)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
 }
 
 func lookupField(m map[string]any, dottedPath string) (any, bool) {
@@ -466,8 +679,15 @@ func asString(v any) string {
 	if v == nil {
 		return ""
 	}
-	if s, ok := v.(string); ok {
-		return s
+	switch val := v.(type) {
+	case string:
+		return val
+	case float64:
+		if val == float64(int64(val)) {
+			return fmt.Sprintf("%d", int64(val))
+		}
+		return fmt.Sprintf("%v", val)
+	default:
+		return fmt.Sprintf("%v", val)
 	}
-	return fmt.Sprintf("%v", v)
 }

@@ -107,6 +107,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 			mcp.WithNumber("party_size", mcp.Required(), mcp.Description("Number of guests (>= 1)")),
 			mcp.WithString("table_type", mcp.Description("Optional seating table type (e.g. H for Hall, B for Bar)")),
 			mcp.WithString("mode", mcp.Description("Reservation mode defined in endpoints.yaml (default 'dining'; e.g. 'dining', 'waiting')")),
+			mcp.WithBoolean("auto_confirm", mcp.Description("When true and confirm_slot is enabled in endpoints.yaml, automatically execute post-hold confirmation/payment after HELD")),
 			mcp.WithString("open_at_iso", mcp.Required(), mcp.Description("Reservation open timestamp in RFC3339/ISO8601 format (e.g. 2026-12-24T00:00:00+09:00)")),
 			mcp.WithNumber("lead_time_ms", mcp.Description("Optional pre-fire lead time in milliseconds (default from config)")),
 		),
@@ -147,6 +148,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 			if mode == "" {
 				mode = "dining"
 			}
+			autoConfirm := req.GetBool("auto_confirm", false)
 			openAtISO, err := req.RequireString("open_at_iso")
 			if err != nil {
 				return mcp.NewToolResultError(err.Error()), nil
@@ -169,6 +171,7 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 				PreferredTimes: preferredTimes,
 				PartySize:      partySize,
 				TableType:      tableType,
+				AutoConfirm:    autoConfirm,
 				OpenAt:         openAt,
 				LeadTimeMS:     leadTimeMS,
 				Status:         "SCHEDULED",
