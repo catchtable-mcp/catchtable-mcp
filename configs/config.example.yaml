@@ -29,3 +29,12 @@ notify:
   provider: "none"
   timeout_ms: 5000
 
+captcha:
+  # Runs scripts/solve_turnstile.py with Playwright when Cloudflare returns
+  # `cf-mitigated: challenge` (or via the solve_captcha MCP tool).
+  enabled: true
+  solver_script: "scripts/solve_turnstile.py"
+  python_bin: "python3"
+  timeout_ms: 45000
+  sitekey: "0x4AAAAAAGm21uEPY32Fv-p7"
+

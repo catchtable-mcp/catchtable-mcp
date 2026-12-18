@@ -49,5 +49,5 @@ jobs:
 
       - name: Validate helper scripts and extension manifest
         run: |
-          python3 -m py_compile scripts/capture_cookie.py
+          python3 -m py_compile scripts/capture_cookie.py scripts/solve_turnstile.py scripts/open_held_browser.py
           python3 -c 'import json; json.load(open("chrome-extension/manifest.json"))'

@@ -51,6 +51,7 @@ type JobResult struct {
 	ReservationID  string  `json:"reservation_id,omitempty"`
 	PaymentURL     string  `json:"payment_url,omitempty"`
 	ExpiresAt      string  `json:"expires_at,omitempty"`
+	Resp2          string  `json:"resp2,omitempty"`
 	ClockOffsetMS  float64 `json:"clock_offset_ms"`
 	MedianRTTMS    float64 `json:"median_rtt_ms"`
 	Reason         string  `json:"reason,omitempty"`
@@ -295,7 +296,7 @@ func (e *Engine) runFrozenHotPath(
 	earlyRetries := 0
 	finalStatus := "FAILED"
 	finalReason := "MAX_ATTEMPTS_EXCEEDED"
-	var heldTime, holdID, tableSeqsJSON, paymentURL, expiresAt string
+	var heldTime, holdID, tableSeqsJSON, paymentURL, expiresAt, resp2 string
 
 	for attemptNo := 1; attemptNo <= e.cfg.Sniper.MaxAttempts; attemptNo++ {
 		if ctx.Err() != nil {
@@ -347,6 +348,7 @@ func (e *Engine) runFrozenHotPath(
 			tableSeqsJSON = res.TableSeqsJSON
 			paymentURL = res.PaymentURL
 			expiresAt = res.ExpiresAt
+			resp2 = res.Resp2
 			goto done
 		case provider.HoldOutcomeBlocked:
 			finalStatus = "BLOCKED"
@@ -399,6 +401,7 @@ done:
 			TableSeqsJSON:  tableSeqsJSON,
 			PaymentURL:     paymentURL,
 			ExpiresAt:      expiresAt,
+			Resp2:          resp2,
 			ClockOffsetMS:  clk.OffsetMS,
 			MedianRTTMS:    clk.MedianRTTMS,
 			Reason:         finalReason,
@@ -416,6 +419,9 @@ func (e *Engine) finalize(ctx context.Context, spec JobSpec, hooks Hooks, outcom
 				extra["table_seqs"] = outcome.Result.TableSeqsJSON
 			} else {
 				extra["table_seqs"] = "[]"
+			}
+			if outcome.Result.Resp2 != "" {
+				extra["resp2"] = outcome.Result.Resp2
 			}
 			if confRes, err := e.provider.ConfirmHold(ctx, provider.ConfirmRequest{
 				Mode:      spec.Mode,

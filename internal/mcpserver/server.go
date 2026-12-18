@@ -13,6 +13,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"catchtable-sniper-mcp/internal/captcha"
 	"catchtable-sniper-mcp/internal/clock"
 	"catchtable-sniper-mcp/internal/config"
 	"catchtable-sniper-mcp/internal/provider"
@@ -30,7 +31,7 @@ type Dependencies struct {
 	Client    *transport.Client
 }
 
-// NewMCPServer constructs the MCPServer and registers all 7 CatchTable sniper tools.
+// NewMCPServer constructs the MCPServer and registers all 8 CatchTable sniper tools.
 func NewMCPServer(deps Dependencies) *server.MCPServer {
 	s := server.NewMCPServer(
 		"catchtable-sniper-mcp",
@@ -68,6 +69,31 @@ func NewMCPServer(deps Dependencies) *server.MCPServer {
 				return mcp.NewToolResultError(err.Error()), nil
 			}
 			return jsonToolResult(status)
+		},
+	)
+
+	// 2b. solve_captcha
+	s.AddTool(
+		mcp.NewTool("solve_captcha",
+			mcp.WithDescription("Solve CatchTable's Cloudflare Turnstile anti-bot preclearance in a real browser and refresh session cookies. Use when confirm/hold requests are blocked by cf-mitigated challenge."),
+		),
+		func(ctx context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			refresher, ok := deps.Provider.(interface {
+				RefreshCaptcha(context.Context) (captcha.Result, error)
+			})
+			if !ok {
+				return mcp.NewToolResultError("captcha solver is not supported by the configured provider"), nil
+			}
+			res, err := refresher.RefreshCaptcha(ctx)
+			if err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			return jsonToolResult(map[string]any{
+				"solved":           true,
+				"has_cf_clearance": res.HasCFClearance,
+				"has_cf_bm":        res.HasCFBM,
+				"cookie_count":     res.CookieCount,
+			})
 		},
 	)
 

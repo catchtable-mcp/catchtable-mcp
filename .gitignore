@@ -12,3 +12,5 @@ bin/
 *.test
 *.out
 coverage.out
+.local/
+.run/

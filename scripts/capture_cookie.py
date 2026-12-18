@@ -251,9 +251,9 @@ def main() -> int:
         print(f"API 메타데이터 저장 완료: {CAPTURE_OUT_PATH} ({len(captured_requests)}건)")
 
     if not args.no_apply:
-        print("Docker 컨테이너(catchtable-mcp)에 새 쿠키를 반영 중입니다...", file=sys.stderr)
+        print("로컬 catchtable-mcp 서버에 새 쿠키를 반영 중입니다...", file=sys.stderr)
         subprocess.run(
-            ["docker", "compose", "up", "-d", "--wait", "catchtable-mcp"],
+            ["make", "restart"],
             cwd=str(ROOT_DIR),
             check=True,
         )

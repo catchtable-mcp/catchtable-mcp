@@ -8,10 +8,12 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"text/template"
 
 	fhttp "github.com/bogdanfinn/fhttp"
 
+	"catchtable-sniper-mcp/internal/captcha"
 	"catchtable-sniper-mcp/internal/config"
 	"catchtable-sniper-mcp/internal/transport"
 )
@@ -106,6 +108,7 @@ type HoldResult struct {
 	TableSeqsJSON  string
 	PaymentURL     string
 	ExpiresAt      string
+	Resp2          string
 	ArrivalDeltaMS float64
 	ErrorMessage   string
 }
@@ -125,14 +128,41 @@ type CatchTableProvider interface {
 type TemplateProvider struct {
 	ep             config.EndpointsConfig
 	client         *transport.Client
+	cookieMu       sync.RWMutex
 	cookie         string
 	authorization  string
 	deviceID       string
+	captcha        captcha.Solver
 	holdTmpl       *template.Template
 	holdModeTmpls  map[string]*template.Template
 	preConfirmTmpl *template.Template
 	confirmTmpl    *template.Template
 	resolveTmpl    *template.Template
+}
+
+// SetCaptchaSolver attaches an anti-bot solver used when Cloudflare returns a
+// `cf-mitigated: challenge` response.
+func (p *TemplateProvider) SetCaptchaSolver(solver captcha.Solver) {
+	p.captcha = solver
+}
+
+// RefreshCaptcha runs the configured solver and merges the fresh browser cookies
+// into the provider's session cookie header.
+func (p *TemplateProvider) RefreshCaptcha(ctx context.Context) (captcha.Result, error) {
+	if p.captcha == nil {
+		return captcha.Result{}, fmt.Errorf("captcha solver is not configured")
+	}
+	res, err := p.captcha.Solve(ctx)
+	if err != nil {
+		return res, err
+	}
+	p.cookieMu.Lock()
+	p.cookie = captcha.MergeCookieHeader(p.cookie, res.CookieHeader)
+	merged := p.cookie
+	p.cookieMu.Unlock()
+	res.CookieHeader = merged
+	res.CookieCount = len(captcha.ParseCookieHeader(merged))
+	return res, nil
 }
 
 // NewTemplateProvider creates a YAML-driven provider adapter.
@@ -184,11 +214,11 @@ func NewTemplateProvider(ep config.EndpointsConfig, client *transport.Client, co
 		devID = extraAuth[1]
 	}
 	return &TemplateProvider{
-		ep:            ep,
-		client:        client,
-		cookie:        cookie,
-		authorization: authHeader,
-		deviceID:      devID,
+		ep:             ep,
+		client:         client,
+		cookie:         cookie,
+		authorization:  authHeader,
+		deviceID:       devID,
 		holdTmpl:       tmpl,
 		holdModeTmpls:  modeTmpls,
 		preConfirmTmpl: preConfirmTmpl,
@@ -210,13 +240,19 @@ func (p *TemplateProvider) holdSpecForMode(mode string) (config.HoldSlotEndpoint
 	return p.ep.Endpoints.HoldSlot, p.holdTmpl, nil
 }
 
+func (p *TemplateProvider) cookieValue() string {
+	p.cookieMu.RLock()
+	defer p.cookieMu.RUnlock()
+	return p.cookie
+}
+
 func (p *TemplateProvider) buildHeaders() map[string]string {
 	h := make(map[string]string, len(p.ep.DefaultHeaders)+3)
 	for k, v := range p.ep.DefaultHeaders {
 		h[k] = v
 	}
-	if p.cookie != "" {
-		h["cookie"] = p.cookie
+	if cookie := p.cookieValue(); cookie != "" {
+		h["cookie"] = cookie
 	}
 	if p.authorization != "" {
 		h["authorization"] = p.authorization
@@ -225,6 +261,45 @@ func (p *TemplateProvider) buildHeaders() map[string]string {
 		h["x-device-id"] = p.deviceID
 	}
 	return h
+}
+
+// doRequest sends a request and transparently retries once after solving a
+// Cloudflare Turnstile challenge.
+func (p *TemplateProvider) doRequest(ctx context.Context, method, rawURL string, headers map[string]string, headerOrder []string, body []byte) (*transport.Response, error) {
+	resp, err := p.client.Do(ctx, method, rawURL, headers, headerOrder, body)
+	if err != nil || resp == nil {
+		return resp, err
+	}
+	if !isCloudflareChallenge(resp) || p.captcha == nil {
+		return resp, nil
+	}
+	if _, solveErr := p.RefreshCaptcha(ctx); solveErr != nil {
+		return resp, nil
+	}
+	retryHeaders := make(map[string]string, len(headers)+1)
+	for k, v := range headers {
+		retryHeaders[k] = v
+	}
+	if cookie := p.cookieValue(); cookie != "" {
+		retryHeaders["cookie"] = cookie
+	}
+	return p.client.Do(ctx, method, rawURL, retryHeaders, headerOrder, body)
+}
+
+func isCloudflareChallenge(resp *transport.Response) bool {
+	if resp == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(resp.Headers.Get("cf-mitigated")), "challenge") {
+		return true
+	}
+	if resp.StatusCode == fhttp.StatusForbidden || resp.StatusCode == 503 {
+		lowerBody := strings.ToLower(string(resp.Body))
+		if strings.Contains(lowerBody, "cf_chl_opt") || strings.Contains(lowerBody, "just a moment") || strings.Contains(lowerBody, "challenge-platform") {
+			return true
+		}
+	}
+	return false
 }
 
 // ClockProbeSpec returns the endpoint metadata used for RTT calibration and pre-warming.
@@ -260,7 +335,7 @@ func (p *TemplateProvider) SearchRestaurants(ctx context.Context, query string) 
 		u.RawQuery = q.Encode()
 	}
 
-	resp, err := p.client.Do(ctx, method, u.String(), p.buildHeaders(), p.ep.HeaderOrder, nil)
+	resp, err := p.doRequest(ctx, method, u.String(), p.buildHeaders(), p.ep.HeaderOrder, nil)
 	if err != nil {
 		return nil, fmt.Errorf("search request failed: %s", config.SanitizeText(err.Error(), p.cookie))
 	}
@@ -314,7 +389,7 @@ func (p *TemplateProvider) ResolveShop(ctx context.Context, slugOrURL string) (R
 	if method == "" {
 		method = fhttp.MethodGet
 	}
-	resp, err := p.client.Do(ctx, method, p.ep.BaseURL+pathBuf.String(), p.buildHeaders(), p.ep.HeaderOrder, nil)
+	resp, err := p.doRequest(ctx, method, p.ep.BaseURL+pathBuf.String(), p.buildHeaders(), p.ep.HeaderOrder, nil)
 	if err != nil {
 		return Restaurant{}, fmt.Errorf("resolve_shop request failed: %s", config.SanitizeText(err.Error(), p.cookie, p.authorization))
 	}
@@ -355,7 +430,7 @@ func (p *TemplateProvider) CheckSession(ctx context.Context) (SessionStatus, err
 		method = fhttp.MethodGet
 	}
 
-	resp, err := p.client.Do(ctx, method, p.ep.BaseURL+spec.Path, p.buildHeaders(), p.ep.HeaderOrder, nil)
+	resp, err := p.doRequest(ctx, method, p.ep.BaseURL+spec.Path, p.buildHeaders(), p.ep.HeaderOrder, nil)
 	if err != nil {
 		return SessionStatus{
 			Authenticated: false,
@@ -422,7 +497,7 @@ func (p *TemplateProvider) PrepareHoldRequest(req HoldRequest) (*PreparedHold, e
 
 // ExecutePreparedHold fires a pre-built hold request and maps the response to a HoldResult.
 func (p *TemplateProvider) ExecutePreparedHold(ctx context.Context, prepared *PreparedHold) (HoldResult, error) {
-	resp, err := p.client.Do(ctx, prepared.Method, prepared.URL, prepared.Headers, prepared.HeaderOrder, prepared.Body)
+	resp, err := p.doRequest(ctx, prepared.Method, prepared.URL, prepared.Headers, prepared.HeaderOrder, prepared.Body)
 	if err != nil {
 		return HoldResult{
 			Outcome:      HoldOutcomeUnknownError,
@@ -481,6 +556,11 @@ func (p *TemplateProvider) ExecutePreparedHold(ctx context.Context, prepared *Pr
 			res.TableSeqsJSON = string(encoded)
 		}
 	}
+	if spec.Resp2JSONField != "" {
+		if v, ok := lookupField(raw, spec.Resp2JSONField); ok {
+			res.Resp2 = asString(v)
+		}
+	}
 
 	switch {
 	case slices.Contains(spec.StatusCodes.Held, res.ResponseCode):
@@ -527,6 +607,12 @@ func (p *TemplateProvider) ConfirmHold(ctx context.Context, req ConfirmRequest) 
 	if req.Extra == nil {
 		req.Extra = make(map[string]string)
 	}
+	if _, ok := req.Extra["resp2"]; !ok {
+		req.Extra["resp2"] = ""
+	}
+	if _, ok := req.Extra["table_seqs"]; !ok {
+		req.Extra["table_seqs"] = "[]"
+	}
 
 	if spec.PreConfirm.Enabled && strings.TrimSpace(spec.PreConfirm.Path) != "" {
 		var preBody []byte
@@ -541,7 +627,7 @@ func (p *TemplateProvider) ConfirmHold(ctx context.Context, req ConfirmRequest) 
 		if preMethod == "" {
 			preMethod = fhttp.MethodPost
 		}
-		preResp, err := p.client.Do(ctx, preMethod, p.ep.BaseURL+spec.PreConfirm.Path, p.buildHeaders(), p.ep.HeaderOrder, preBody)
+		preResp, err := p.doRequest(ctx, preMethod, p.ep.BaseURL+spec.PreConfirm.Path, p.buildHeaders(), p.ep.HeaderOrder, preBody)
 		if err != nil {
 			return ConfirmResult{ErrorMessage: config.SanitizeText(err.Error(), p.cookie, p.authorization)}, err
 		}
@@ -582,7 +668,7 @@ func (p *TemplateProvider) ConfirmHold(ctx context.Context, req ConfirmRequest) 
 	if method == "" {
 		method = fhttp.MethodPost
 	}
-	resp, err := p.client.Do(ctx, method, p.ep.BaseURL+spec.Path, p.buildHeaders(), p.ep.HeaderOrder, body)
+	resp, err := p.doRequest(ctx, method, p.ep.BaseURL+spec.Path, p.buildHeaders(), p.ep.HeaderOrder, body)
 	if err != nil {
 		return ConfirmResult{ErrorMessage: config.SanitizeText(err.Error(), p.cookie, p.authorization)}, err
 	}

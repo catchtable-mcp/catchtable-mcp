@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"catchtable-sniper-mcp/internal/captcha"
 	"catchtable-sniper-mcp/internal/config"
 	"catchtable-sniper-mcp/internal/mcpserver"
 	"catchtable-sniper-mcp/internal/notify"
@@ -25,6 +27,12 @@ func main() {
 		Level: slog.LevelInfo,
 	}))
 	slog.SetDefault(logger)
+
+	envPath := os.Getenv("ENV_FILE")
+	if envPath == "" {
+		envPath = ".env"
+	}
+	config.LoadDotEnv(envPath)
 
 	cfgPath := os.Getenv("CONFIG_PATH")
 	if cfgPath == "" {
@@ -86,6 +94,23 @@ func main() {
 		st.Close()
 		logger.Error("failed to initialize provider", "err", err)
 		os.Exit(1)
+	}
+
+	if cfg.Captcha.Enabled && strings.TrimSpace(cfg.Captcha.SolverScript) != "" {
+		scriptPath := cfg.Captcha.SolverScript
+		if info, statErr := os.Stat(scriptPath); statErr == nil && !info.IsDir() {
+			solver := captcha.NewScriptSolver(
+				scriptPath,
+				cfg.Captcha.PythonBin,
+				time.Duration(cfg.Captcha.TimeoutMS)*time.Millisecond,
+				cfg.Captcha.SiteKey,
+				logger,
+			)
+			prov.SetCaptchaSolver(solver)
+			logger.Info("captcha solver enabled", "script", scriptPath, "python", cfg.Captcha.PythonBin)
+		} else {
+			logger.Warn("captcha solver disabled: script not found", "script", scriptPath)
+		}
 	}
 
 	notifier := notify.NewWebhookNotifier(cfg)

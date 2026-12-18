@@ -1,9 +1,11 @@
 package config
 
 import (
+	"bufio"
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -11,10 +13,11 @@ import (
 
 // Config holds runtime configuration for the sniper engine and MCP server.
 type Config struct {
-	TLS    TLSConfig    `yaml:"tls"`
-	Clock  ClockConfig  `yaml:"clock"`
-	Sniper SniperConfig `yaml:"sniper"`
-	Notify NotifyConfig `yaml:"notify"`
+	TLS     TLSConfig     `yaml:"tls"`
+	Clock   ClockConfig   `yaml:"clock"`
+	Sniper  SniperConfig  `yaml:"sniper"`
+	Notify  NotifyConfig  `yaml:"notify"`
+	Captcha CaptchaConfig `yaml:"captcha"`
 
 	// Environment-driven runtime fields (never logged in plaintext).
 	MCPTransport            string `yaml:"-"`
@@ -25,9 +28,9 @@ type Config struct {
 	CatchTableAuthorization string `yaml:"-"`
 	CatchTableDeviceID      string `yaml:"-"`
 	WebhookURL              string `yaml:"-"`
-	TelegramBotToken string `yaml:"-"`
-	TelegramChatID   string `yaml:"-"`
-	LogLevel         string `yaml:"-"`
+	TelegramBotToken        string `yaml:"-"`
+	TelegramChatID          string `yaml:"-"`
+	LogLevel                string `yaml:"-"`
 }
 
 // TLSConfig configures tls-client fingerprinting and Keep-Alive behavior.
@@ -62,6 +65,15 @@ type SniperConfig struct {
 type NotifyConfig struct {
 	Provider  string `yaml:"provider"`
 	TimeoutMS int    `yaml:"timeout_ms"`
+}
+
+// CaptchaConfig configures the Cloudflare Turnstile / anti-bot solver.
+type CaptchaConfig struct {
+	Enabled      bool   `yaml:"enabled"`
+	SolverScript string `yaml:"solver_script"`
+	PythonBin    string `yaml:"python_bin"`
+	TimeoutMS    int    `yaml:"timeout_ms"`
+	SiteKey      string `yaml:"sitekey"`
 }
 
 // EndpointsConfig holds API endpoint templates loaded from endpoints.yaml.
@@ -105,9 +117,9 @@ type PreConfirmEndpoint struct {
 
 // ResolveShopEndpoint defines optional shop slug -> internal shopRef/name resolution.
 type ResolveShopEndpoint struct {
-	Method       string `yaml:"method"`
-	PathTemplate string `yaml:"path_template"`
-	ShopIDField  string `yaml:"shop_id_field"`
+	Method        string `yaml:"method"`
+	PathTemplate  string `yaml:"path_template"`
+	ShopIDField   string `yaml:"shop_id_field"`
 	ShopNameField string `yaml:"shop_name_field"`
 }
 
@@ -147,6 +159,7 @@ type HoldSlotEndpoint struct {
 	PaymentURLJSONField   string            `yaml:"payment_url_json_field"`
 	PaymentURLTemplate    string            `yaml:"payment_url_template"`
 	ExpiresAtJSONField    string            `yaml:"expires_at_json_field"`
+	Resp2JSONField        string            `yaml:"resp2_json_field"`
 	StatusCodes           HoldStatusMapping `yaml:"status_codes"`
 }
 
@@ -174,21 +187,69 @@ func DefaultConfig() Config {
 			SessionPrecheckLeadSec: 1800,
 			PrepareLeadSec:         30,
 			PrewarmLeadMS:          2500,
-			GCFreezeLeadMS:       1500,
-			SpinWaitThresholdMS:  20,
-			DefaultLeadTimeMS:    5,
-			MaxAttempts:          12,
-			EarlyRetryLimit:      5,
-			EarlyRetryIntervalMS: 20,
-			HotWindowMS:          5000,
+			GCFreezeLeadMS:         1500,
+			SpinWaitThresholdMS:    20,
+			DefaultLeadTimeMS:      5,
+			MaxAttempts:            12,
+			EarlyRetryLimit:        5,
+			EarlyRetryIntervalMS:   20,
+			HotWindowMS:            5000,
 		},
 		Notify: NotifyConfig{
 			Provider:  "none",
 			TimeoutMS: 5000,
 		},
+		Captcha: CaptchaConfig{
+			Enabled:      true,
+			SolverScript: "scripts/solve_turnstile.py",
+			PythonBin:    "python3",
+			TimeoutMS:    45000,
+		},
 		MCPTransport: "http",
 		MCPHTTPAddr:  ":8080",
 		LogLevel:     "info",
+	}
+}
+
+// LoadDotEnv loads KEY=VALUE pairs from a .env file into the process
+// environment when the variable is not already set. Values are taken verbatim
+// after the first '=' so cookies containing spaces/semicolons work safely.
+func LoadDotEnv(path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		if _, exists := os.LookupEnv(key); exists {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if len(value) >= 2 {
+			if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
+				value = value[1 : len(value)-1]
+			}
+		}
+		_ = os.Setenv(key, value)
 	}
 }
 
@@ -221,6 +282,23 @@ func LoadConfig(path string) (Config, error) {
 	cfg.TelegramChatID = os.Getenv("TELEGRAM_CHAT_ID")
 	if v := strings.TrimSpace(os.Getenv("LOG_LEVEL")); v != "" {
 		cfg.LogLevel = strings.ToLower(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("CAPTCHA_SOLVER_ENABLED")); v != "" {
+		cfg.Captcha.Enabled = strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
+	}
+	if v := strings.TrimSpace(os.Getenv("CAPTCHA_SOLVER_SCRIPT")); v != "" {
+		cfg.Captcha.SolverScript = v
+	}
+	if v := strings.TrimSpace(os.Getenv("CAPTCHA_SOLVER_PYTHON")); v != "" {
+		cfg.Captcha.PythonBin = v
+	}
+	if v := strings.TrimSpace(os.Getenv("CAPTCHA_SOLVER_TIMEOUT_MS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			cfg.Captcha.TimeoutMS = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("CAPTCHA_TURNSTILE_SITEKEY")); v != "" {
+		cfg.Captcha.SiteKey = v
 	}
 
 	if err := cfg.Validate(); err != nil {
