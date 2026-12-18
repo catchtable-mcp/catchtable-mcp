@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CatchTable MCP Cookie Helper",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Copies CatchTable session cookies (including HttpOnly) locally to clipboard for catchtable-mcp.",
   "permissions": [
     "cookies",

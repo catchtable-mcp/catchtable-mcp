@@ -35,7 +35,7 @@ type Dependencies struct {
 func NewMCPServer(deps Dependencies) *server.MCPServer {
 	s := server.NewMCPServer(
 		"catchtable-sniper-mcp",
-		"1.0.0",
+		"1.1.0",
 		server.WithToolCapabilities(false),
 	)
 
